@@ -12,7 +12,7 @@ import time
 ROOT = Path(__file__).resolve().parent
 MODELS = Path(os.environ.get("SELAH_MODELS", ROOT/"models"))
 MODEL = MODELS / "qwen15.gguf"
-MAX_PASSAGES = 4
+MAX_PASSAGES = 3
 
 def fields(**properties):
     return dict(type="object", properties=properties, required=list(properties),additionalProperties=False)

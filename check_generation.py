@@ -16,7 +16,7 @@ assert not review(good,source,profile,message,[])
 for bad in [dict(good,application="You should appreciate your current house and belongings."),dict(good,meaning=source["target"]),dict(good,application="You should appreciate your house and belongings."),dict(good,application="You will get a new house."),dict(good,reference="fake")]:
     assert review(bad,source,profile,message,[])
 assert review(good,source,profile,message,[dict(commentary=good)])
-assert choose(lambda *args:dict(ids=[0,1,1,2,7,3,4,5]),message,profile,[{}]*5)==[1,2,3,4]
+assert choose(lambda *args:dict(ids=[0,1,1,2,7,3,4,5]),message,profile,[{}]*5)==[1,2,3]
 with patch.object(bible,"shortlist",return_value=[1,2,3,4,5]),patch("search.interpret",return_value=profile),patch("search.choose",return_value=[1]):
     with patch("search.draft",side_effect=[dict(good,meaning=bible.rows[1][2]),good]) as llm:
         output=guidance(bible,None,message,None)
