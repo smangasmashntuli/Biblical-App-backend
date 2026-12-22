@@ -10,10 +10,8 @@ def corpus():
     rows=[line.split(' ',2) for line in data.decode('utf-8-sig').splitlines()]
     return rows,root/('MiniLM-'+hashlib.sha256(data).hexdigest()+'.npy')
 def load_model():
-    import torch
-    torch.set_num_threads(3)
-    from sentence_transformers import SentenceTransformer
-    return SentenceTransformer(encoder,local_files_only=True,device='cpu')
+    from fast_encoder import Encoder
+    return Encoder()
 if __name__=='__main__':
     rows,path=corpus()
     model=load_model()
@@ -26,3 +24,4 @@ if __name__=='__main__':
     assert np.allclose(np.linalg.norm(out,axis=1),1,atol=.001)
     np.save(path.with_suffix('.tmp.npy'),out)
     os.replace(path.with_suffix('.tmp.npy'),path)
+

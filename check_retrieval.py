@@ -22,6 +22,7 @@ for line,i in enumerate(samples):
     assert similarities[line,i] >= similarities[line].max()-.001
     verse=bible.passage(i)
     assert verse["text"]==bible.rows[i][2]
-    assert [bible.rows[i][1].split(":")[1],verse["text"]] in verse["chapter"]
+    assert [bible.rows[i][1].split(":")[1],verse["text"]] in bible.chapters[bible.rows[i][0], bible.rows[i][1].split(":")[0]]
 print(len(bible.rows),"searchable verses across",len(bible.books),"books.",len(samples),"independent embeddings matched.")
 print(bible.passage(0)["reference"],bible.passage(-1)["reference"])
+

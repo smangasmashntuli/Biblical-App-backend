@@ -1,21 +1,30 @@
+"""Offline regression checks. Synthetic cases only, no history or saved reader data."""
 import sys
 from pathlib import Path
-from unittest.mock import patch
-import json
 sys.path.insert(0,str(Path(__file__).parent/"scripture"))
-from local_generation import explain
-from search import Bible
+from search import Bible, guidance
+from quality import review
+from local_generation import choose
+from unittest.mock import patch
+
 bible=Bible()
-for i in [0,len(bible.rows)//2,-1]:
-    passage=bible.passage(i)
-    note=dict(meaning="A generated explanation of the supplied passage.", application="A generated reflection on your situation.")
-    with patch("local_generation.commentary",return_value=json.dumps(note)) as llm:
-        assert explain(passage,"user message")==dict(passage,commentary=note)
-        assert llm.call_args.args==(passage["text"],"user message")
-    for invalid in ["broken", "{}", json.dumps(dict(note,reference="fake")),json.dumps(dict(note,application="You will get a job."))]:
-        with patch("local_generation.commentary",return_value=invalid):
-            assert explain(passage,"message")==passage
-    with patch("local_generation.commentary",side_effect=TimeoutError):
-        assert explain(passage,"message")==passage
-print("Commentary input, output and fallback checks passed")
+profile=dict(themes=["comparison"],principles=["gratitude"],speaker="I feel behind",others="A friend has a house",longing="a home",issue="comparison")
+source=bible.context(0)
+message="My friend has a house and I have nothing."
+good=dict(meaning="The underlying principle encourages careful reflection on our attitudes.",application="You could ask what matters most to you today.")
+assert not review(good,source,profile,message,[])
+for bad in [dict(good,application="You should appreciate your current house and belongings."),dict(good,meaning=source["target"]),dict(good,application="You should appreciate your house and belongings."),dict(good,application="You will get a new house."),dict(good,reference="fake")]:
+    assert review(bad,source,profile,message,[])
+assert review(good,source,profile,message,[dict(commentary=good)])
+assert choose(lambda *args:dict(ids=[0,1,1,2,7,3,4,5]),message,profile,[{}]*5)==[1,2,3,4]
+with patch.object(bible,"shortlist",return_value=[1,2,3,4,5]),patch("search.interpret",return_value=profile),patch("search.choose",return_value=[1]):
+    with patch("search.draft",side_effect=[dict(good,meaning=bible.rows[1][2]),good]) as llm:
+        output=guidance(bible,None,message,None)
+        assert output["passages"][0]["commentary"]==good and llm.call_count==2
+        assert llm.call_args.args[3]["before"] and llm.call_args.args[3]["after"]
+    with patch("search.draft",side_effect=TimeoutError):
+        output=guidance(bible,None,message,None)
+        assert output["passages"]==[bible.passage(1)]
+print("Passed quote, ownership, duplication, citation, cap, context, retry and fallback checks")
+
 

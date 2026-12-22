@@ -1,3 +1,4 @@
+import { needsSupport } from './safety.js';
 import { ScriptureService } from './scripture.service.js';
 import {
   BadRequestException,
@@ -22,6 +23,8 @@ export class MessagesController {
       throw new BadRequestException('Please enter a message.');
     }
 
+    if (needsSupport(message))
+      return { received: true, result: { kind: 'support' } };
     return { received: true, result: await this.scripture.find(message) };
   }
 }

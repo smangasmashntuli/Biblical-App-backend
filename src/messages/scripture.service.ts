@@ -38,7 +38,7 @@ export class ScriptureService {
       const timer = setTimeout(() => {
         child.kill();
         resolve('');
-      }, 90000);
+      }, 250000);
       this.queue.push((value) => {
         clearTimeout(timer);
         resolve(value);
@@ -52,3 +52,4 @@ export class ScriptureService {
     throw new ServiceUnavailableException('Scripture unavailable');
   }
 }
+

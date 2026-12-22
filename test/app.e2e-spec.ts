@@ -43,6 +43,17 @@ describe('AppController (e2e)', () => {
         .expect(400);
     },
   );
+  it('returns urgent support without calling retrieval or generation', async () => {
+    const spy = vi
+      .spyOn(app.get(ScriptureService), 'find')
+      .mockRejectedValue(new Error('Offline'));
+    await request(app.getHttpServer())
+      .post('/messages')
+      .send({ message: 'I am in immediate danger of harming myself' })
+      .expect('Cache-Control', 'no-store')
+      .expect(200, { received: true, result: { kind: 'support' } });
+    expect(spy).not.toHaveBeenCalled();
+  });
   afterEach(async () => {
     await app.close();
   });

@@ -2,4 +2,4 @@ runtime/
 *.gguf
 __pycache__/
 *.npy
-node_modules/
+node_modules/models/

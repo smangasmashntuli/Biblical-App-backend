@@ -2,11 +2,13 @@
 import json
 import os
 import sys
+import re
 from collections import defaultdict
 from functools import lru_cache
 import numpy as np
 from bible_index import corpus, load_model, root
-from local_generation import interpret, explain
+from local_generation import session, interpret, choose, draft, roles, MAX_PASSAGES
+from quality import review
 
 class Bible:
     def __init__(self):
@@ -18,6 +20,7 @@ class Bible:
         valid = [i for i, (_,_,text) in enumerate(rows) if text.strip()]
         self.rows = [rows[i] for i in valid]
         self.vectors = index[valid]
+
         self.chapters = defaultdict(list)
         for book, ref, text in self.rows:
             chapter, number = ref.split(":")
@@ -28,49 +31,119 @@ class Bible:
     def passage(self, i):
         code, ref, text = self.rows[i]
         return dict(kind="verse",reference=f"{self.books[code]} {ref}",text=text,
-                    chapter=self.chapters[code,ref.split(":")[0]],
+
                     translation="World English Bible (WEB)")
 
-    def rank(self, model, message, groups):
-        # A single matrix multiplication compares every query vector to every verse.
-        terms = [term for group in groups for term in group]
-        encoded = model.encode([message, *terms], normalize_embeddings=True)
-        scores = self.vectors @ encoded.T
-        direct = scores[:,0]
-        if not all(groups) or not groups or direct.max() > .95:
-            return direct, direct
-        split = 1 + len(groups[0])
-        concern = scores[:,1:split].mean(axis=1)
-        guidance = scores[:,split:].mean(axis=1)
-        # Average within each group so a longer list cannot dominate the ranking.
-        combined = np.average([direct,concern,guidance],axis=0,weights=[1,2,2])
-        # Speech introductions often match a name but contain no guidance.
-        combined[[text.endswith(":") for _,_,text in self.rows]] *= .7
-        combined[guidance < float(os.getenv("MIN_GUIDANCE_SCORE",".15"))] = 0
-        return combined, direct
+
+    def context(self,i):
+        code,ref,text=self.rows[i]
+        chapter,n=ref.split(":")
+        rows=self.chapters[code,chapter]
+        pos=next(j for j,row in enumerate(rows) if row[0]==n)
+        return dict(before=[t for _,t in rows[max(0,pos-2):pos]],
+                    target=text,after=[t for _,t in rows[pos+1:pos+3]])
+
+    def shortlist(self,model,message,profile):
+        themes = [t for t in profile["themes"] if t.strip()]
+        principles = [t for t in profile["principles"] if t.strip()]
+        if not themes or not principles:
+            return []
+        inputs=[message,profile["issue"],*themes,*principles]
+        vectors=model.encode(inputs,normalize_embeddings=True)
+        scores=self.vectors @ vectors.T
+        split=2+len(themes)
+        concern=scores[:,2:split].mean(axis=1)
+        guidance=scores[:,split:].mean(axis=1)
+        # Rerank a mixture of broad matches and sharply focused individual themes.
+        combined=np.average([scores[:,0],scores[:,1],concern,guidance],axis=0,weights=[1,2,3,3])
+        combined[[t.endswith(":") for _,_,t in self.rows]]*=.6
+        if combined.max()<float(os.getenv("MIN_VERSE_SCORE",".19")):
+            return []
+        # Dynamic lexical evidence supplements semantic similarity. No curated term list.
+        terms=set(t.lower() for t in themes+principles if len(t)>3)
+        matches=np.array([len(terms.intersection(re.findall(r"[a-z]+",text.lower()))) for _,_,text in self.rows])
+        combined+=np.minimum(matches,2)*np.std(combined)*1.8
+        pool=[]
+        def add(i):
+            i=int(i)
+            if i in pool or len(pool)>=9:
+                return
+            if any(self.vectors[i]@self.vectors[other]>.91 for other in pool):
+                return
+            pool.append(i)
+        for i in np.argsort(combined)[::-1][:6]:
+            add(i)
+        for col in range(1,len(inputs)):
+            add(np.argmax(scores[:,col]+combined*.55))
+        for i in np.argsort(combined)[::-1][:30]:
+            add(i)
+        return [i for i in pool if combined[i]>=.78*combined.max()]
+
+def guidance(bible,model,message,ask):
+    profile=interpret(ask,message)
+    if len(message.split())<5 and len(profile["themes"])<2:
+        return {"kind":"clarify"}
+    if not profile["themes"] or not profile["principles"]:
+        return {"kind":"none"}
+    pool=bible.shortlist(model,message,profile)
+    if not pool:
+        return {"kind":"none"}
+    choices=[{"id":n,"text":bible.rows[i][2]} for n,i in enumerate(pool,1)]
+    selected=choose(ask,message,profile,choices)
+    if not selected:
+        return {"kind":"none"}
+    try:
+        profile.update(roles(ask,message))
+    except (ValueError,TypeError,KeyError):
+        pass
+    results=[]
+    covered=set()
+    terms=set(t.lower() for t in profile["themes"]+profile["principles"])
+    for number in selected[:MAX_PASSAGES]:
+        i=pool[number-1]
+        source=bible.context(i)
+        verse=bible.passage(i)
+        focus=terms.intersection(re.findall(r"[a-z]+",verse["text"].lower()))
+        if focus and focus.issubset(covered):
+            continue
+        feedback=""
+        for attempt in range(2):
+            try:
+                note=draft(ask,message,profile,source,feedback)
+                feedback=review(note,source,profile,message,results)
+                if not feedback:
+                    verse["commentary"]=note
+                    break
+            except (ValueError,KeyError,TypeError):
+                feedback="Write a shorter, complete explanation and application."
+            except Exception:
+                break
+        if "commentary" in verse:
+            results.append(verse)
+            covered.update(focus)
+    if not results:
+        # US-003: retain a verified passage on generation failure.
+        results=[bible.passage(pool[selected[0]-1])]
+    return {"kind":"verse","passages":results}
 
 @lru_cache(maxsize=1)
 def open_bible(stamp):
     return Bible()
 
-def search(message, model):
+def search(message,model):
+    from safety_screen import urgent
     from bible_index import archive
-    bible = open_bible(archive.stat().st_mtime_ns)
+    if urgent(message,model):
+        return {"kind":"support"}
+    bible=open_bible(archive.stat().st_mtime_ns)
     try:
-        groups = interpret(message)
+        with session() as ask:
+            return guidance(bible,model,message,ask)
     except Exception:
-        groups = []
-    scores, direct = bible.rank(model,message,groups)
-    best = int(scores.argmax())
-    if direct[best] < .95:
-        if groups and len(groups[0])<2:
-            return {"kind":"clarify" if len(message.split())<5 else "none"}
-        if scores[best] < float(os.getenv("MIN_VERSE_SCORE",".22")) or direct[best]<.15:
-            return {"kind":"none"}
-    return explain(bible.passage(best),message)
+        return {"kind":"offline"}
 
 if __name__=="__main__":
-    model = load_model()
+    model=load_model()
     for line in sys.stdin:
         try:
             result=search(json.loads(line),model)
@@ -78,4 +151,11 @@ if __name__=="__main__":
             result={"kind":"error"}
         print(json.dumps(result),flush=True)
         del line,result
+
+
+
+
+
+
+
 
