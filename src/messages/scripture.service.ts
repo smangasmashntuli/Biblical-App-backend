@@ -7,7 +7,7 @@ export class ScriptureService {
   private worker?: ChildProcessWithoutNullStreams;
   private queue: Array<(line: string) => void> = [];
   private start() {
-    const child = spawn('python', ['-u', 'scripture/search.py'], {
+    const child = spawn('python', ['-u', 'scripture/search.py', '--preload'], {
       env: { ...process.env, HF_HUB_OFFLINE: '1', PYTHONUTF8: '1' },
     });
     this.worker = child;

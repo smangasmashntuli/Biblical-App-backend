@@ -9,6 +9,9 @@ async function bootstrap() {
     res.setHeader('Cache-Control', 'no-store');
     next();
   });
-  await app.listen(process.env.PORT ?? 3001, '127.0.0.1');
+  await app.listen(
+    process.env.PORT ?? process.env.BIBLE_API_PORT ?? 3011,
+    '127.0.0.1',
+  );
 }
 await bootstrap();

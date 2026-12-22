@@ -25,6 +25,13 @@ with patch.object(bible,"shortlist",return_value=[1,2,3,4,5]),patch("search.inte
     with patch("search.draft",side_effect=TimeoutError):
         output=guidance(bible,None,message,None)
         assert output["passages"]==[bible.passage(1)]
+assert not review(dict(good,application="I can imagine how hard this feels for you. Take a quiet moment."),source,profile,message,[])
+assert review(dict(good,application="I lost my confidence when you got ahead of me."),source,profile,message,[])
+with patch.object(bible,"shortlist",return_value=[1]),patch("search.interpret",return_value=profile),patch("search.choose",return_value=[1]):
+    with patch("search.draft",side_effect=[dict(good,application="Try to enjoy your house today."),good]) as llm:
+        output=guidance(bible,None,message,None)
+        assert llm.call_args.args[3]["validated_meaning"]==good["meaning"]
+        assert output["passages"][0]["commentary"]==good
 print("Passed quote, ownership, duplication, citation, cap, context, retry and fallback checks")
 
 

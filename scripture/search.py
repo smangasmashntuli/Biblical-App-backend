@@ -7,8 +7,8 @@ from collections import defaultdict
 from functools import lru_cache
 import numpy as np
 from bible_index import corpus, load_model, root
-from local_generation import session, interpret, choose, draft, roles, MAX_PASSAGES
-from quality import review
+from local_generation import session, interpret, choose, draft, MAX_PASSAGES
+from quality import review, review_meaning
 
 class Bible:
     def __init__(self):
@@ -21,6 +21,12 @@ class Bible:
         self.rows = [rows[i] for i in valid]
         self.vectors = index[valid]
 
+        # Only Scripture is indexed. The per-message terms never enter this index.
+        self.postings = defaultdict(list)
+        for i, (_, _, text) in enumerate(self.rows):
+            for word in set(re.findall(r"[a-z]+", text.lower())):
+                if len(word) > 3:
+                    self.postings[word].append(i)
         self.chapters = defaultdict(list)
         for book, ref, text in self.rows:
             chapter, number = ref.split(":")
@@ -61,7 +67,9 @@ class Bible:
             return []
         # Dynamic lexical evidence supplements semantic similarity. No curated term list.
         terms=set(t.lower() for t in themes+principles if len(t)>3)
-        matches=np.array([len(terms.intersection(re.findall(r"[a-z]+",text.lower()))) for _,_,text in self.rows])
+        matches = np.zeros(len(self.rows), dtype=int)
+        for term in terms:
+            matches[self.postings.get(term, [])] += 1
         combined+=np.minimum(matches,2)*np.std(combined)*1.8
         pool=[]
         def add(i):
@@ -92,10 +100,6 @@ def guidance(bible,model,message,ask):
     selected=choose(ask,message,profile,choices)
     if not selected:
         return {"kind":"none"}
-    try:
-        profile.update(roles(ask,message))
-    except (ValueError,TypeError,KeyError):
-        pass
     results=[]
     covered=set()
     terms=set(t.lower() for t in profile["themes"]+profile["principles"])
@@ -111,6 +115,8 @@ def guidance(bible,model,message,ask):
             try:
                 note=draft(ask,message,profile,source,feedback)
                 feedback=review(note,source,profile,message,results)
+                if feedback and not review_meaning(note["meaning"], source, profile, message):
+                    source = dict(source, validated_meaning=note["meaning"])
                 if not feedback:
                     verse["commentary"]=note
                     break
@@ -144,6 +150,9 @@ def search(message,model):
 
 if __name__=="__main__":
     model=load_model()
+    if "--preload" in sys.argv:
+        from bible_index import archive
+        open_bible(archive.stat().st_mtime_ns)
     for line in sys.stdin:
         try:
             result=search(json.loads(line),model)
@@ -151,11 +160,3 @@ if __name__=="__main__":
             result={"kind":"error"}
         print(json.dumps(result),flush=True)
         del line,result
-
-
-
-
-
-
-
-
