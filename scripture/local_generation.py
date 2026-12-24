@@ -25,17 +25,18 @@ def items(schema,maximum):
 def session():
     if not MODEL.is_file():
         raise FileNotFoundError("Install the verified local model")
-    executable = ROOT/"runtime"/"llama-server.exe"
+    executable = ROOT/"runtime"/("llama-server.exe" if os.name=="nt" else "llama-server")
     with socket.socket() as sock:
         sock.bind(("127.0.0.1",0))
         port = sock.getsockname()[1]
     key = secrets.token_hex(24)
+    threads = str(max(1, min(3, len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 1))))
     args = [str(executable), "-m", str(MODEL), "--host", "127.0.0.1", "--port", str(port),
-            "-c","4096","-t","3","-np","1","-ngl","0","--load-mode","mmap","--no-repack",
-            "-tb","3","--no-warmup","--log-disable"]
+            "-c","4096","-t",threads,"-np","1","-ngl","0","--load-mode","mmap","--no-repack",
+            "-tb",threads,"--no-warmup","--log-disable"]
     deadline = time.monotonic()+225
     with subprocess.Popen(args,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,
-                          stderr=subprocess.DEVNULL,creationflags=subprocess.CREATE_NO_WINDOW,
+                          stderr=subprocess.DEVNULL,creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0),
                           env={**os.environ,"LLAMA_API_KEY":key}) as proc:
         try:
             headers={"Authorization":"Bearer "+key,"Content-Type":"application/json"}

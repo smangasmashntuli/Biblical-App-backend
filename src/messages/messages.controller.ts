@@ -25,6 +25,8 @@ export class MessagesController {
 
     if (needsSupport(message))
       return { received: true, result: { kind: 'support' } };
+    if (message.length > 2000)
+      throw new BadRequestException('Message too long');
     return { received: true, result: await this.scripture.find(message) };
   }
 }

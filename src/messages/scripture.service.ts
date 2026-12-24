@@ -1,4 +1,9 @@
-import { Injectable, ServiceUnavailableException } from '@nestjs/common';
+import {
+  HttpException,
+  HttpStatus,
+  Injectable,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createInterface } from 'node:readline';
 
@@ -32,6 +37,10 @@ export class ScriptureService {
     this.worker?.kill();
   }
   async find(message: string) {
+    // One inference slot per CPU worker. Never queue private messages behind another reader.
+    if (this.queue.length) {
+      throw new HttpException('Guidance is busy', HttpStatus.TOO_MANY_REQUESTS);
+    }
     if (!this.worker) this.start();
     const child = this.worker!;
     const line = await new Promise<string>((resolve) => {
@@ -52,4 +61,3 @@ export class ScriptureService {
     throw new ServiceUnavailableException('Scripture unavailable');
   }
 }
-

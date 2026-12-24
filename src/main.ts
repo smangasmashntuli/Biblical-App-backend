@@ -11,7 +11,7 @@ async function bootstrap() {
   });
   await app.listen(
     process.env.PORT ?? process.env.BIBLE_API_PORT ?? 3011,
-    '127.0.0.1',
+    process.env.BIBLE_BIND ?? '127.0.0.1',
   );
 }
 await bootstrap();
