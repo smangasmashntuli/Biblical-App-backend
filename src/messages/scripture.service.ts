@@ -37,6 +37,16 @@ export class ScriptureService {
     this.worker?.kill();
   }
   async find(message: string) {
+    return this.request(message);
+  }
+  async findInChapter(
+    message: string,
+    chapter: { code: string; number: number },
+    history: Array<{ role: 'user' | 'assistant'; content: string }>,
+  ) {
+    return this.request({ mode: 'chapter', message, chapter, history });
+  }
+  private async request(payload: string | object) {
     // One inference slot per CPU worker. Never queue private messages behind another reader.
     if (this.queue.length) {
       throw new HttpException('Guidance is busy', HttpStatus.TOO_MANY_REQUESTS);
@@ -52,7 +62,7 @@ export class ScriptureService {
         clearTimeout(timer);
         resolve(value);
       });
-      child.stdin.write(JSON.stringify(message) + '\n');
+      child.stdin.write(JSON.stringify(payload) + '\n');
     });
     if (line) {
       const result = JSON.parse(line);

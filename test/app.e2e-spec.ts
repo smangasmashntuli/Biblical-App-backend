@@ -13,7 +13,10 @@ describe('AppController (e2e)', () => {
       imports: [AppModule],
     })
       .overrideProvider(ScriptureService)
-      .useValue({ find: async () => ({ kind: 'clarify' }) })
+      .useValue({
+        find: async () => ({ kind: 'clarify' }),
+        findInChapter: async () => ({ kind: 'chapter_answer' }),
+      })
       .compile();
 
     app = moduleFixture.createNestApplication();
@@ -33,6 +36,50 @@ describe('AppController (e2e)', () => {
       .send({ message: 'I feel lost' })
       .expect('Cache-Control', 'no-store')
       .expect(200, { received: true, result: { kind: 'clarify' } }));
+
+  it('sends chapter and recent conversation context to chapter chat', async () => {
+    const spy = vi
+      .spyOn(app.get(ScriptureService), 'findInChapter')
+      .mockResolvedValue({ kind: 'chapter_answer' });
+    await request(app.getHttpServer())
+      .post('/messages')
+      .send({
+        message: 'What does this chapter say about hope?',
+        chapter: { code: 'GEN', number: 1 },
+        history: [{ role: 'user', content: 'I feel uncertain.' }],
+      })
+      .expect(200, {
+        received: true,
+        result: { kind: 'chapter_answer' },
+      });
+    expect(spy).toHaveBeenCalledWith(
+      'What does this chapter say about hope?',
+      { code: 'GEN', number: 1 },
+      [{ role: 'user', content: 'I feel uncertain.' }],
+    );
+  });
+
+  it('rejects malformed chapter chat requests', () =>
+    request(app.getHttpServer())
+      .post('/messages')
+      .send({
+        message: 'What does this chapter say?',
+        chapter: { code: 'INVALID', number: 1 },
+      })
+      .expect(400));
+
+  it('rejects oversized chapter chat history', () =>
+    request(app.getHttpServer())
+      .post('/messages')
+      .send({
+        message: 'What does this chapter say?',
+        chapter: { code: 'GEN', number: 1 },
+        history: Array.from({ length: 9 }, () => ({
+          role: 'user',
+          content: 'Earlier question',
+        })),
+      })
+      .expect(400));
 
   it.each(['', '  \n\t', '\u200B', null, 12, {}, undefined])(
     'rejects invalid input %j',

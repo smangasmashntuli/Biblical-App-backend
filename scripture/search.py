@@ -7,7 +7,14 @@ from collections import defaultdict
 from functools import lru_cache
 import numpy as np
 from bible_index import corpus, load_model, root
-from local_generation import session, interpret, choose, draft, MAX_PASSAGES
+from local_generation import (
+    session,
+    interpret,
+    choose,
+    draft,
+    answer_chapter,
+    MAX_PASSAGES,
+)
 from quality import review, review_meaning
 
 class Bible:
@@ -28,9 +35,11 @@ class Bible:
                 if len(word) > 3:
                     self.postings[word].append(i)
         self.chapters = defaultdict(list)
-        for book, ref, text in self.rows:
+        self.chapter_ids = defaultdict(list)
+        for i, (book, ref, text) in enumerate(self.rows):
             chapter, number = ref.split(":")
             self.chapters[book,chapter].append([number,text])
+            self.chapter_ids[book,chapter].append(i)
         if set(self.books) != {b for b,_,_ in self.rows}:
             raise ValueError("Book metadata differs from source")
 
@@ -148,6 +157,75 @@ def search(message,model):
     except Exception:
         return {"kind":"offline"}
 
+def chapter_chat(request, model):
+    from safety_screen import urgent
+    from bible_index import archive
+
+    message = request["message"]
+    chapter = request["chapter"]
+    history = request.get("history", [])
+    if urgent(message, model):
+        return {"kind":"support"}
+    bible = open_bible(archive.stat().st_mtime_ns)
+    code = chapter["code"]
+    number = str(chapter["number"])
+    indices = bible.chapter_ids.get((code, number), [])
+    if code not in bible.books or not indices:
+        return {"kind":"invalid"}
+
+    try:
+        with session() as ask:
+            query = model.encode([message], normalize_embeddings=True)[0]
+            scores = bible.vectors[indices] @ query
+            ranked = np.argsort(scores)[::-1]
+            selected = set()
+            for position in ranked[:4]:
+                selected.update(
+                    candidate
+                    for candidate in (int(position)-1, int(position), int(position)+1)
+                    if 0 <= candidate < len(indices)
+                )
+            context = [
+                {
+                    "number": int(bible.rows[indices[position]][1].split(":")[1]),
+                    "text": bible.rows[indices[position]][2],
+                }
+                for position in sorted(selected)
+            ]
+            answer = answer_chapter(ask, message, history, context)
+            allowed = {verse["number"] for verse in context}
+            cited = list(dict.fromkeys(
+                number for number in answer.get("verses", [])
+                if type(number) is int and number in allowed
+            ))[:5]
+            text = answer.get("answer", "").strip()
+            if answer.get("answerable") and text and cited:
+                book = bible.books[code]
+                passages = [
+                    {
+                        "reference": f"{book} {chapter['number']}:{verse_number}",
+                        "text": next(
+                            verse["text"] for verse in context
+                            if verse["number"] == verse_number
+                        ),
+                        "translation": "World English Bible (WEB)",
+                    }
+                    for verse_number in cited
+                ]
+                return {
+                    "kind":"chapter_answer",
+                    "answer":text,
+                    "passages":passages,
+                }
+            result = guidance(bible, model, message, ask)
+            return {
+                "kind":"chapter_recommendations",
+                "passages":result.get("passages", [])
+                if result.get("kind") == "verse" else [],
+            }
+    except Exception:
+        return {"kind":"offline"}
+
 if __name__=="__main__":
     model=load_model()
     if "--preload" in sys.argv:
@@ -155,7 +233,12 @@ if __name__=="__main__":
         open_bible(archive.stat().st_mtime_ns)
     for line in sys.stdin:
         try:
-            result=search(json.loads(line),model)
+            request=json.loads(line)
+            result=(
+                chapter_chat(request,model)
+                if isinstance(request,dict) and request.get("mode")=="chapter"
+                else search(request,model)
+            )
         except Exception:
             result={"kind":"error"}
         print(json.dumps(result),flush=True)
