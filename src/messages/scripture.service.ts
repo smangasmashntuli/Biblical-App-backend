@@ -11,8 +11,10 @@ import { createInterface } from 'node:readline';
 export class ScriptureService {
   private worker?: ChildProcessWithoutNullStreams;
   private queue: Array<(line: string) => void> = [];
+  private fallback?: ScriptureService;
+  private quick = false;
   private start() {
-    const child = spawn('python', ['-u', 'scripture/search.py', '--preload'], {
+    const child = spawn('python', ['-u', 'scripture/search.py', '--preload', ...(this.quick ? ['--quick'] : [])], {
       env: { ...process.env, HF_HUB_OFFLINE: '1', PYTHONUTF8: '1' },
     });
     this.worker = child;
@@ -31,12 +33,21 @@ export class ScriptureService {
     });
   }
   onApplicationBootstrap() {
-    if (process.env.NODE_ENV !== 'test') this.start();
+    if (process.env.NODE_ENV !== 'test') {
+      this.start();
+      this.fallback = new ScriptureService();
+      this.fallback.quick = true;
+      this.fallback.start();
+    }
   }
   onModuleDestroy() {
+    this.fallback?.onModuleDestroy();
     this.worker?.kill();
   }
   async find(message: string) {
+    if (this.busy && this.fallback && !message.includes('?') && message.length < 180) {
+      return this.fallback.request(message);
+    }
     return this.request(message);
   }
   async findInChapter(
@@ -46,8 +57,37 @@ export class ScriptureService {
   ) {
     return this.request({ mode: 'chapter', message, chapter, history });
   }
+  private busy = false;
+  private readonly waiting: Array<() => void> = [];
+
   private async request(payload: string | object) {
-    // One inference slot per CPU worker. Never queue private messages behind another reader.
+    const overload = () => new HttpException('Guidance is busy', HttpStatus.TOO_MANY_REQUESTS);
+    if (this.busy) {
+      if (this.waiting.length >= (this.quick ? 8 : 2)) throw overload();
+      await new Promise<void>((resolve, reject) => {
+        const next = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+        const timer = setTimeout(() => {
+          this.waiting.splice(this.waiting.indexOf(next), 1);
+          reject(overload());
+        }, this.quick ? 3500 : 15000);
+        this.waiting.push(next);
+      });
+    }
+    this.busy = true;
+    try {
+      return await this.run(payload);
+    } finally {
+      const next = this.waiting.shift();
+      if (next) next();
+      else this.busy = false;
+    }
+  }
+
+  private async run(payload: string | object) {
+
     if (this.queue.length) {
       throw new HttpException('Guidance is busy', HttpStatus.TOO_MANY_REQUESTS);
     }
@@ -57,7 +97,7 @@ export class ScriptureService {
       const timer = setTimeout(() => {
         child.kill();
         resolve('');
-      }, 250000);
+      }, 55000);
       this.queue.push((value) => {
         clearTimeout(timer);
         resolve(value);
@@ -71,3 +111,6 @@ export class ScriptureService {
     throw new ServiceUnavailableException('Scripture unavailable');
   }
 }
+
+
+

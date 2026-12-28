@@ -46,13 +46,13 @@ def session():
     args = [str(executable), "-m", str(MODEL), "--host", "127.0.0.1", "--port", str(port),
             "-c","4096","-t",threads,"-np","1","-ngl","0","--load-mode","mmap","--no-repack",
             "-tb",threads,"--no-warmup","--log-disable"]
-    deadline = time.monotonic()+225
+    deadline = time.monotonic()+float(os.getenv("GENERATION_SECONDS","40"))
     with subprocess.Popen(args,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,
                           stderr=subprocess.DEVNULL,creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0),
                           env={**os.environ,"LLAMA_API_KEY":key}) as proc:
         try:
             headers={"Authorization":"Bearer "+key,"Content-Type":"application/json"}
-            while proc.poll() is None and time.monotonic()<deadline-180:
+            while proc.poll() is None and time.monotonic()<deadline:
                 conn=http.client.HTTPConnection("127.0.0.1",port,timeout=1)
                 try:
                     conn.request("GET","/health",headers=headers)
@@ -114,7 +114,14 @@ def draft(ask, message, profile, source, feedback=""):
         data["following"] = source["after"][0]
     if feedback:
         data["revision"] = feedback
-    meaning = source.get("validated_meaning") or ask("What deeper lesson does this verse teach? Explain the emotional or spiritual meaning in one short sentence without quoting it.",data,None,70).strip()
-    reply=ask("Use second person only. Empathy: gently name what might hurt about the situation. Step: suggest one specific way to practice the lesson today. One sentence per field. No first person, assumptions, lectures or promises.",
-              dict(lesson=meaning,message=message,revision=feedback),fields(empathy=STRING,step=STRING),102)
-    return dict(meaning=meaning,application=reply["empathy"]+" "+reply["step"])
+    if source.get("validated_meaning"):
+        schema=fields(application=STRING)
+        data["lesson"]=source["validated_meaning"]
+    else:
+        schema=fields(meaning=STRING, application=STRING)
+    data["question"]=message
+    reply=ask("Speak directly to the person as you. Meaning: one short sentence explaining the spiritual lesson in fresh words. Application: one kind, practical suggestion starting with You could. No assumptions or promises.",data,schema,85)
+    if "lesson" in data:
+        reply["meaning"]=data["lesson"]
+    return reply
+
