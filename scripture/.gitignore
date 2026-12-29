@@ -3,3 +3,5 @@ runtime/
 __pycache__/
 *.npy
 node_modules/models/
+models/rank.*
+models/guidance.path
