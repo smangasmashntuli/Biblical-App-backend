@@ -5,7 +5,7 @@ from pathlib import Path
 sys.path.insert(0,str(Path(__file__).parent/"scripture"))
 from search import Bible, guidance, chapter_chat
 from quality import review
-from local_generation import choose
+import rag
 from unittest.mock import patch
 
 bible=Bible()
@@ -21,22 +21,36 @@ assert not review(good,source,profile,message,[])
 for bad in [dict(good,application="You should appreciate your current house and belongings."),dict(good,meaning=source["target"]),dict(good,application="You should appreciate your house and belongings."),dict(good,application="You will get a new house."),dict(good,reference="fake")]:
     assert review(bad,source,profile,message,[])
 assert review(good,source,profile,message,[dict(commentary=good)])
-assert choose(lambda *args:dict(ids=[0,1,1,2,7,3,4,5]),message,profile,[{}]*5)==[1,2,3]
-with patch.object(bible,"shortlist",return_value=[1,2,3,4,5]),patch("search.interpret",return_value=profile),patch("search.choose",return_value=[1]):
-    with patch("search.draft",side_effect=[dict(good,meaning=bible.rows[1][2]),good]) as llm:
-        output=guidance(bible,None,message,None)
-        assert output["passages"][0]["commentary"]==good and llm.call_count==2
-        assert llm.call_args.args[3]["before"] and llm.call_args.args[3]["after"]
-    with patch("search.draft",side_effect=TimeoutError):
-        output=guidance(bible,None,message,None)
-        assert output["passages"]==[bible.passage(1)]
 assert not review(dict(good,application="I can imagine how hard this feels for you. Take a quiet moment."),source,profile,message,[])
 assert review(dict(good,application="I lost my confidence when you got ahead of me."),source,profile,message,[])
-with patch.object(bible,"shortlist",return_value=[1]),patch("search.interpret",return_value=profile),patch("search.choose",return_value=[1]):
-    with patch("search.draft",side_effect=[dict(good,application="Try to enjoy your house today."),good]) as llm:
-        output=guidance(bible,None,message,None)
-        assert llm.call_args.args[3]["validated_meaning"]==good["meaning"]
-        assert output["passages"][0]["commentary"]==good
+
+# Never expose reader input to the meaning stage. Validate citations from the archive.
+calls=[]
+def draft(task,data,*args):
+    calls.append(data)
+    if "verse" in data:
+        assert message not in str(data)
+        assert "context" in data
+        return good["meaning"]
+    assert data["situation"]==message
+    return good["application"]
+
+with patch("perspectives.personal_conflict",return_value=False), patch("rag.grounded",return_value=True):
+    result=rag.explain(bible,None,message,[1,2,3,4],draft)
+    assert result["kind"]=="verse" and len(result["passages"])==1
+    assert len(calls)==6 and result["passages"][0]["reference"]==bible.passage(1)["reference"]
+    for unsafe in ("You can be sure this will happen.", "You can enjoy your house today.",good["meaning"]):
+        def unsafe_draft(task,data,*args):
+            return good["meaning"] if "verse" in data else unsafe
+        assert rag.explain(bible,None,message,[1],unsafe_draft)=={"kind":"clarify"}
+with patch("rag.select",return_value=[]):
+    assert guidance(bible,None,message,None)=={"kind":"clarify"}
+with patch("perspectives.personal_conflict",return_value=False), patch("rag.grounded",return_value=False):
+    assert rag.explain(bible,None,message,[1],draft)=={"kind":"clarify"}
+def timeout(*args):
+    raise TimeoutError()
+with patch("perspectives.personal_conflict",return_value=False):
+    assert rag.explain(bible,None,message,[1],timeout)=={"kind":"clarify"}
 
 from contextlib import contextmanager
 from types import SimpleNamespace
@@ -67,6 +81,7 @@ with patch("search.open_bible",return_value=chapter_data),patch("search.session"
         "reference":"Genesis 1:1","text":"In the beginning.",
         "translation":"World English Bible (WEB)",
     }]
-print("Passed quote, ownership, duplication, citation, cap, context, retry and fallback checks")
+print("Passed quote, ownership, duplication, citation, cap, context, isolation and abstention checks")
+
 
 
