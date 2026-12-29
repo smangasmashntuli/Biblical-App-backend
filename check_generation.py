@@ -35,7 +35,7 @@ def draft(task,data,*args):
     assert data["situation"]==message
     return good["application"]
 
-with patch("perspectives.personal_conflict",return_value=False), patch("rag.grounded",return_value=True):
+with patch("perspectives.conflict_context",return_value=None), patch("rag.grounded",return_value=True):
     result=rag.explain(bible,None,message,[1,2,3,4],draft)
     assert result["kind"]=="verse" and len(result["passages"])==1
     assert len(calls)==6 and result["passages"][0]["reference"]==bible.passage(1)["reference"]
@@ -45,11 +45,11 @@ with patch("perspectives.personal_conflict",return_value=False), patch("rag.grou
         assert rag.explain(bible,None,message,[1],unsafe_draft)=={"kind":"clarify"}
 with patch("rag.select",return_value=[]):
     assert guidance(bible,None,message,None)=={"kind":"clarify"}
-with patch("perspectives.personal_conflict",return_value=False), patch("rag.grounded",return_value=False):
+with patch("perspectives.conflict_context",return_value=None), patch("rag.grounded",return_value=False):
     assert rag.explain(bible,None,message,[1],draft)=={"kind":"clarify"}
 def timeout(*args):
     raise TimeoutError()
-with patch("perspectives.personal_conflict",return_value=False):
+with patch("perspectives.conflict_context",return_value=None):
     assert rag.explain(bible,None,message,[1],timeout)=={"kind":"clarify"}
 
 from contextlib import contextmanager
