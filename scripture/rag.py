@@ -60,11 +60,65 @@ def retrieve(bible,model,message,extra=(),seeds=()):
         scores+=np.array([1.8 if re.search(r"\byou(?:r)?\b",t,re.I) else 0 for t in texts])
     return [(pool[j],round(float(scores[j]),2),round(float(raw[j]),2),round(float(ctx[j]),2),round(float(max(sims[pool[j]])),2)) for j in np.argsort(scores)[::-1]]
 
+def complementary(bible,groups,limit=MAX_PASSAGES,anchor=None):
+    """Greedy coverage across independently ranked lists, with duplicate suppression."""
+    selected=[]
+    pending=list(groups)
+    while pending and len(selected)<limit:
+        options=[]
+        for group,rows in enumerate(pending):
+            for rank,(i,score,raw,ctx,sim) in enumerate(rows[:6]):
+                if score<0 or sim<.32 or ctx<-6:
+                    continue
+                overlap=max((float(bible.vectors[i]@bible.vectors[j]) for j in selected),default=0)
+                if overlap>.76:
+                    continue
+                text=bible.rows[i][2]
+                if len(text.split())<6 or not text.endswith((".","!","?",".”","!”","?”")):
+                    continue
+                support=float(anchor[i]) if anchor is not None else 1.
+                if support<.29:
+                    continue
+                merit=support+.25*np.tanh(score/5)+sim-.4*overlap-.06*rank
+                options.append((merit,group,i))
+        if not options:
+            break
+        _,group,i=max(options)
+        pending.pop(group)
+        selected.append(i)
+    return selected
+
+def dispute(bible,model,message,ask):
+    from local_generation import items
+    profile=ask("Identify interpersonal harms reported by the writer using concise terms such as false accusation, harsh criticism, rejection, deception, exclusion, retaliation, betrayal or intimidation. Do not assume motives. Give two helpful biblical virtues.",
+        message,fields(actions=items(STRING,3),virtues=items(STRING,2)),85)
+    actions=list(dict.fromkeys(s.lower().strip() for s in profile["actions"] if s.strip() and len(s.split())<=6))
+    virtues=list(dict.fromkeys(s.lower().strip() for s in profile["virtues"] if s.strip()))
+    groups=[]
+    for term in actions:
+        plural=term+"s" if term.endswith(("tion","ment")) else term
+        groups.append(retrieve(bible,model,f"{plural} against you"))
+    for term in virtues:
+        groups.append(retrieve(bible,model,f"how to show {term} with each other"))
+    groups.append(retrieve(bible,model,message))
+    clauses=[message]+[s for s in re.split(r"(?<=[.!?])\s+",message) if len(s.split())>=4][:8]
+    anchor=(bible.vectors @ model.encode(clauses).T).max(axis=1)
+    # Give the reported harm priority before complementary responses.
+    order=complementary(bible,groups,anchor=anchor)
+    primary=complementary(bible,groups[:len(actions)],limit=1,anchor=anchor)
+    if primary and primary[0] in order:
+        order.remove(primary[0])
+        order.insert(0,primary[0])
+    return order
+
 def select(bible,model,message,ask):
-    from perspectives import personal_conflict,perspectives
+    from perspectives import conflict_context,perspectives
     from search import main_question,question_pool
     question=main_question(message)
-    conflict=personal_conflict(message,model)
+    route=conflict_context(message,model)
+    if route=="dispute":
+        return dispute(bible,model,message,ask)
+    conflict=route=="relationship"
     seeds=[]
     profile={}
     expansions=[]
@@ -106,12 +160,20 @@ def select(bible,model,message,ask):
             link=float(bible.vectors[i] @ model.encode(message+" "+emotion))
             if score>2 and link>.22 and bible.vectors[i]@bible.vectors[primary]<.78:
                 selected.append(i)
-    return selected
+    # Search each principle separately, but require support in the account.
+    principles=[v.strip() for v in re.split(r"[,;]",profile.get("virtues","")) if v.strip()]
+    if principles:
+        groups=[retrieve(bible,model,v+" in times of "+profile["problem"]) for v in principles[:2]]
+        anchor=bible.vectors@model.encode(message)
+        for i in complementary(bible,groups,anchor=anchor):
+            if all(bible.vectors[i]@bible.vectors[j]<.76 for j in selected):
+                selected.append(i)
+    return selected[:MAX_PASSAGES]
 
 def unsupported(application):
     # Never turn the reader's fears or the speaker's experience into a forecast.
     return bool(re.search(
-        r"\b(?:me|my|interpret your|will soon|foretell\w*|predicts?|divine warning|destined to|"
+        r"\b(?:me|my|interpret your|prepare for what may come|will soon|foretell\w*|predicts?|divine warning|destined to|"
         r"symbolic meanings?|hidden messages?|omens?|premonitions?|will come to pass|"
         r"(?:follow|act on|interpret|decode|understand|discern|analyze|guided by|based on)"
         r"[^.!?]{0,45}\b(?:dreams?|visions?|signs?)|"
@@ -123,35 +185,63 @@ def grounded(model,source,meaning):
     vectors=model.encode(texts)
     return vectors[0]@vectors[1]>.24 and vectors[0]@vectors[2]>.16
 
-def first_sentence(text):
-    return re.split(r"(?<=[.!?])\s+",text.strip(),maxsplit=1)[0]
+def validated_meaning(text,model,source,profile,message):
+    # Discard empty paraphrases without losing a useful later sentence.
+    from quality import repeats
+    kept=[]
+    for sentence in re.split(r"(?<=[.!?])\s+",text.strip()):
+        if not sentence.endswith((".","!","?")):
+            continue
+        if re.search(r"\b(?:interpreting dreams|divine will|predicting|foretelling|God is warning|prophetic|a sign from God)\b",sentence,re.I):
+            continue
+        if review_meaning(sentence,source,profile,message) or not grounded(model,source,sentence):
+            continue
+        if any(repeats(sentence,old) for old in kept):
+            continue
+        if kept and model is not None:
+            vectors=model.encode([sentence,*kept])
+            if max(vectors[1:]@vectors[0])>.80:
+                continue
+        kept.append(sentence)
+    return " ".join(kept)
 
 def explain(bible,model,message,indices,ask):
-    from perspectives import personal_conflict
-    conflict=personal_conflict(message,model)
+    from perspectives import conflict_context
+    route=conflict_context(message,model)
+    conflict=bool(route)
+    dispute_case=route=="dispute"
     results=[]
     for position,i in enumerate(indices[:MAX_PASSAGES]):
         source=bible.context(i)
         try:
             # This call has no access to the reader's words or search expansions.
             context=source["before"][-1:]+source["after"][:1]
-            meaning=ask("Explain the highlighted verse in fresh words. Give one sentence under 22 words. Describe the lesson or experience in third person. Never quote the verse.",
-                        dict(verse=source["target"],context=context),None,60).strip()
+            task="Explain why the verse matters in plain language. Two brief sentences, under 26 words total. Do not quote it."
+            if not dispute_case:
+                task="Explain the highlighted verse in fresh words. Give one sentence under 22 words. Describe the lesson or experience in third person. Never quote the verse."
+            meaning=ask(task,dict(verse=source["target"],context=context),None,46 if dispute_case else 60).strip()
             profile=dict(others="",longing="")
-            meaning=first_sentence(meaning)
-            if review_meaning(meaning,source,profile,message) or not grounded(model,source,meaning):
+            meaning=validated_meaning(meaning,model,source,profile,message)
+            if not meaning:
                 meaning=ask("What principle does this verse teach? Explain it in one sentence in your own words, without quoting.",source["target"],None,45).strip()
-                meaning=first_sentence(meaning)
-                if review_meaning(meaning,source,profile,message) or not grounded(model,source,meaning):
+                meaning=validated_meaning(meaning,model,source,profile,message)
+                if not meaning:
                     continue
             prompt="Write one compassionate, practical suggestion in second person starting with You can. Support the person's boundaries. Do not interpret signs, claim divine intent or predict events. Under 30 words."
             if not conflict:
                 prompt="Write a kind, practical suggestion in second person starting with You can. Connect the teaching to the person's concern. Do not predict outcomes or interpret signs. No promises. Under 30 words."
             followup="How can I process this hurt while keeping healthy boundaries?" if conflict else "How does this teaching answer my question?" if "?" in message else "How can I apply this teaching in a practical way?"
-            if position:
-                followup="What practical choice reflects this lesson while respecting my boundaries?" if conflict else "How can I respond to my feelings in light of this verse?"
+            if position and conflict:
+                followup="What practical choice reflects this lesson while respecting my boundaries?"
+            if position and not conflict:
+                followup="How can I respond to my feelings in light of this verse?"
+            if dispute_case:
+                prompt="Respond to the person who was hurt, without blaming them. Give one practical step starting with You can. Respect distance, never require contact or assume motives. Under 28 words."
+                followup="How can I respond to the way I was treated while protecting my boundaries?"
+                if position:
+                    followup="How can I practice this teaching without excusing the harm or forcing contact?"
             application=ask(prompt,
-                dict(situation=message,teaching=meaning,question=followup),None,60).strip()
+                dict(situation=message,teaching=meaning,question=followup),None,45 if dispute_case else 60).strip()
             sentences=re.split(r"(?<=[.!?])\s+",application)
             application=" ".join(s for s in sentences[:2] if s.endswith((".","!","?")))
             if unsupported(application) or re.search(r"\b(?:will|shall) (?:align|succeed|come to pass|reward|protect)\b",application,re.I):
