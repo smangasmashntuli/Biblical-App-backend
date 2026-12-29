@@ -46,7 +46,9 @@ export class ScriptureService {
   }
   async find(message: string) {
     if (this.busy && this.fallback && !message.includes('?') && message.length < 180) {
-      return this.fallback.request(message);
+      const result = await this.fallback.request(message);
+      if (result.kind !== 'busy') return result;
+      // Never substitute a single similarity hit for a conflict assessment.
     }
     return this.request(message);
   }
