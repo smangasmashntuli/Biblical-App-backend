@@ -2,22 +2,26 @@
 import sys
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).parent/"scripture"))
-from perspectives import personal_conflict,perspectives
+from rag import select
+from unittest.mock import patch
 from search import Bible,load_model,quick_search
 
 model=load_model()
 bible=Bible()
 message="My father keeps insulting us children. His rejection leaves me angry and hurt. Does God care?"
-assert personal_conflict(message,model)
 assert quick_search(message,model)["kind"]=="busy"
-for text in ("I miss my father who died last winter.", "I want to make amends for hurting someone.", "I am grateful for my friends."):
-    assert not personal_conflict(text,model),text
-def profile(*args):
-    return dict(roles=["father"],harm="insults",emotion="anger",virtues=["patience","forgiveness"])
-hits=perspectives(bible,model,message,profile)
-assert 2<=len(hits)<=3 and len(set(hits))==len(hits)
-texts=[bible.rows[i][2].lower() for i in hits]
-assert any("father" in t and "children" in t for t in texts)
-assert any("honor" in t for t in texts)
-assert all(bible.passage(i)["reference"]!="Micah 3:2" for i in hits)
-print("Family conflict checks passed")
+history=[dict(role="user",content=message)]
+def model_reply(task,data,schema,limit):
+    if "candidates" in data:
+        return dict(ids=[1,1,999,-1,True])
+    assert data["conversation"]==history
+    return dict(situation="rejected by family",issue="discouragement",teaching="show compassion")
+i=next(i for i,r in enumerate(bible.rows) if r[:2]==["COL","3:21"])
+with patch("rag.retrieve",return_value=[(i,3.,1.,1.,.6)]):
+    assert select(bible,model,"How does that help?",model_reply,history)==[i]
+print("Follow-up context, busy fallback, valid candidate IDs and deduplication passed")
+
+from rag import prior_passages
+history.append(dict(role="assistant",content="Colossians 3:21 The verse addresses fathers.\nColossians 3:999"))
+assert prior_passages(bible,history)==[i]
+assert select(bible,model,"Could you simplify that?",lambda *args:dict(continuePrevious=True),history)==[i]
